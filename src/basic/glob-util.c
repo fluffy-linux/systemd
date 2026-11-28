@@ -87,19 +87,25 @@ static int filter_glob_result(char * const *result, const char *path, char ***re
 DEFINE_TRIVIAL_DESTRUCTOR(closedir_wrapper, void, closedir);
 
 int safe_glob_full(const char *path, int flags, opendir_t opendir_func, char ***ret) {
-        _cleanup_(globfree) glob_t g = {
-                .gl_closedir = closedir_wrapper,
-                .gl_readdir = (struct dirent* (*)(void *)) readdir_no_dot,
-                .gl_opendir = (void* (*)(const char *)) (opendir_func ?: opendir),
-                .gl_lstat = lstat,
-                .gl_stat = stat,
-        };
+        _cleanup_(globfree) glob_t g = {};
         int r;
 
         assert(path);
 
         errno = 0;
-        r = glob(path, flags | GLOB_ALTDIRFUNC, NULL, &g);
+#ifdef GLOB_SKIPDOTS
+        if (!opendir_func)
+                r = glob(path, flags | GLOB_SKIPDOTS, NULL, &g);
+        else
+#endif
+        {
+                g.gl_closedir = closedir_wrapper;
+                g.gl_readdir = (struct dirent* (*)(void *)) readdir_no_dot;
+                g.gl_opendir = (void* (*)(const char *)) (opendir_func ?: opendir);
+                g.gl_lstat = lstat;
+                g.gl_stat = stat;
+                r = glob(path, flags | GLOB_ALTDIRFUNC, NULL, &g);
+        }
         if (r == GLOB_NOMATCH)
                 return -ENOENT;
         if (r == GLOB_NOSPACE)

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <dirent.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -72,6 +73,12 @@ TEST(safe_glob) {
         ASSERT_EQ(strv_length(v), 1u);
         ASSERT_STREQ(v[0], fname);
         ASSERT_NULL(v[1]);
+
+        /* The same through a caller's opendir function. */
+        v = strv_free(v);
+        ASSERT_OK(safe_glob_full(fn2, GLOB_NOSORT|GLOB_BRACE, opendir, &v));
+        ASSERT_EQ(strv_length(v), 1u);
+        ASSERT_STREQ(v[0], fname);
 
         (void) rm_rf(template, REMOVE_ROOT|REMOVE_PHYSICAL);
 }
