@@ -2,8 +2,11 @@
 
 #include <stdlib.h>
 
+#include <fnmatch.h>
+
 #include "alloc-util.h"
 #include "fs-util.h"
+#include "glob-util.h"
 #include "log.h"
 #include "mkdir.h"
 #include "path-lookup.h"
@@ -176,10 +179,22 @@ int state_directory_generic(RuntimeScope scope, const char *suffix, char **ret) 
         }
 }
 
+#ifdef VENDOR_PKG_PREFIX
+#  define VENDOR_SYSTEM_UNIT_DIRS VENDOR_PKG_PREFIX "/*/etc/systemd/system", VENDOR_PKG_PREFIX "/*/lib/systemd/system"
+#  define VENDOR_USER_UNIT_DIRS   VENDOR_PKG_PREFIX "/*/etc/systemd/user",   VENDOR_PKG_PREFIX "/*/lib/systemd/user"
+#else
+#  define VENDOR_SYSTEM_UNIT_DIRS STRV_IGNORE
+#  define VENDOR_USER_UNIT_DIRS   STRV_IGNORE
+#endif
+
 static const char* const user_data_unit_paths[] = {
         "/usr/local/lib/systemd/user",
         "/usr/local/share/systemd/user",
         USER_DATA_UNIT_DIR,
+#ifdef VENDOR_PKG_PREFIX
+        VENDOR_PKG_PREFIX "/*/etc/systemd/user",
+        VENDOR_PKG_PREFIX "/*/lib/systemd/user",
+#endif
         "/usr/lib/systemd/user",
         "/usr/share/systemd/user",
         NULL
@@ -194,7 +209,10 @@ static const char* const user_config_unit_paths[] = {
 bool path_is_user_data_dir(const char *path) {
         assert(path);
 
-        return path_strv_contains((char* const*) user_data_unit_paths, path);
+        STRV_FOREACH(i, user_data_unit_paths)
+                if (string_is_glob(*i) ? fnmatch(*i, path, FNM_PATHNAME) == 0 : path_equal(*i, path))
+                        return true;
+        return false;
 }
 
 bool path_is_user_config_dir(const char *path) {
@@ -382,18 +400,52 @@ static int patch_root_prefix(char **p, const char *root_dir) {
         return 0;
 }
 
-static int patch_root_prefix_strv(char **l, const char *root_dir) {
+static int patch_root_prefix_strv(char ***paths, const char *root_dir) {
         int r;
 
-        if (!root_dir)
-                return 0;
+        assert(paths);
 
-        STRV_FOREACH(i, l) {
-                r = patch_root_prefix(i, root_dir);
-                if (r < 0)
-                        return r;
+        _cleanup_strv_free_ char **expanded_paths = strv_new(NULL);
+        if (!expanded_paths)
+                return -ENOMEM;
+
+        _cleanup_free_ char *root_escaped = NULL;
+        if (root_dir) {
+                root_escaped = glob_escape(root_dir);
+                if (!root_escaped)
+                        return -ENOMEM;
         }
 
+        STRV_FOREACH(p, *paths) {
+                if (string_is_glob(*p)) {
+                        _cleanup_free_ char *prefixed = NULL;
+                        const char *target = *p;
+                        if (root_escaped) {
+                                prefixed = path_join(root_escaped, *p);
+                                if (!prefixed)
+                                        return -ENOMEM;
+                                target = prefixed;
+                        }
+                        _cleanup_strv_free_ char **v = NULL;
+                        r = safe_glob(target, GLOB_BRACE, &v);
+                        if (r < 0 && r != -ENOENT)
+                                return r;
+                        if (r >= 0) {
+                                r = strv_extend_strv_consume(&expanded_paths, TAKE_PTR(v), /* filter_duplicates= */ false);
+                                if (r < 0)
+                                        return r;
+                        }
+                } else {
+                        r = patch_root_prefix(p, root_dir);
+                        if (r < 0)
+                                return r;
+                        r = strv_extend(&expanded_paths, *p);
+                        if (r < 0)
+                                return r;
+                }
+        }
+
+        free_and_replace(*paths, expanded_paths);
         return 0;
 }
 
@@ -601,6 +653,7 @@ int lookup_paths_init(
                                        STRV_IFNOTNULL(generator),
                                        "/usr/local/lib/systemd/system",
                                        SYSTEM_DATA_UNIT_DIR,
+                                       VENDOR_SYSTEM_UNIT_DIRS,
                                        "/usr/lib/systemd/system",
                                        /* To be used ONLY for images which might be legacy split-usr */
                                        FLAGS_SET(flags, LOOKUP_PATHS_SPLIT_USR) ? "/lib/systemd/system" : STRV_IGNORE,
@@ -627,6 +680,7 @@ int lookup_paths_init(
                                        "/usr/share/systemd/user",
                                        "/usr/local/lib/systemd/user",
                                        USER_DATA_UNIT_DIR,
+                                       VENDOR_USER_UNIT_DIRS,
                                        "/usr/lib/systemd/user");
                         break;
 
@@ -687,9 +741,9 @@ int lookup_paths_init(
         if (r < 0)
                 return r;
 
-        r = patch_root_prefix_strv(paths, root);
+        r = patch_root_prefix_strv(&paths, root);
         if (r < 0)
-                return -ENOMEM;
+                return r;
 
         *lp = (LookupPaths) {
                 .search_path = strv_uniq(TAKE_PTR(paths)),
@@ -769,6 +823,9 @@ static const char* const system_generator_paths[] = {
         "/etc/systemd/system-generators",
         "/usr/local/lib/systemd/system-generators",
         SYSTEM_GENERATOR_DIR,
+#ifdef VENDOR_PKG_PREFIX
+        VENDOR_PKG_PREFIX "/*/lib/systemd/system-generators",
+#endif
         NULL,
 };
 
@@ -777,6 +834,9 @@ static const char* const user_generator_paths[] = {
         "/etc/systemd/user-generators",
         "/usr/local/lib/systemd/user-generators",
         USER_GENERATOR_DIR,
+#ifdef VENDOR_PKG_PREFIX
+        VENDOR_PKG_PREFIX "/*/lib/systemd/user-generators",
+#endif
         NULL,
 };
 
@@ -785,6 +845,9 @@ static const char* const system_env_generator_paths[] = {
         "/etc/systemd/system-environment-generators",
         "/usr/local/lib/systemd/system-environment-generators",
         SYSTEM_ENV_GENERATOR_DIR,
+#ifdef VENDOR_PKG_PREFIX
+        VENDOR_PKG_PREFIX "/*/lib/systemd/system-environment-generators",
+#endif
         NULL,
 };
 
@@ -793,6 +856,9 @@ static const char* const user_env_generator_paths[] = {
         "/etc/systemd/user-environment-generators",
         "/usr/local/lib/systemd/user-environment-generators",
         USER_ENV_GENERATOR_DIR,
+#ifdef VENDOR_PKG_PREFIX
+        VENDOR_PKG_PREFIX "/*/lib/systemd/user-environment-generators",
+#endif
         NULL,
 };
 
@@ -833,5 +899,21 @@ char** generator_binary_paths_internal(RuntimeScope scope, bool env_generator) {
                         return NULL;
         }
 
-        return TAKE_PTR(paths);
+        _cleanup_strv_free_ char **expanded = strv_new(NULL);
+        if (!expanded)
+                return NULL;
+        STRV_FOREACH(p, paths) {
+                if (string_is_glob(*p)) {
+                        _cleanup_strv_free_ char **v = NULL;
+                        r = safe_glob(*p, GLOB_BRACE, &v);
+                        if (r < 0 && r != -ENOENT)
+                                return NULL;
+                        if (r >= 0 && strv_extend_strv_consume(&expanded, TAKE_PTR(v), /* filter_duplicates= */ false) < 0)
+                                return NULL;
+                } else if (strv_extend(&expanded, *p) < 0)
+                        return NULL;
+        }
+        free_and_replace(paths, expanded);
+
+        return strv_uniq(TAKE_PTR(paths));
 }
