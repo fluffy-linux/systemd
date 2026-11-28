@@ -18,6 +18,7 @@
 #include "fd-util.h"
 #include "fileio.h"
 #include "fs-util.h"
+#include "glob-util.h"
 #include "hash-funcs.h"
 #include "hostname-util.h"
 #include "id128-util.h"
@@ -541,37 +542,114 @@ static int config_parse_many_files(
                         return log_oom_full(level);
         }
 
-        /* First process the first found main config file. */
-        STRV_FOREACH(fn, conf_files) {
-                _cleanup_fclose_ FILE *f = NULL;
-                r = chase_and_fopenat_unlocked(root_fd, root_fd, *fn, CHASE_MUST_BE_REGULAR, "re", /* ret_path= */ NULL, &f);
+        /* Expand globs in high-to-low priority order so a higher-priority /dev/null mask suppresses
+         * lower-priority vendor main configs, then parse surviving files in vendor-first, user-last order. */
+        _cleanup_strv_free_ char **high_to_low = NULL, **to_parse = NULL;
+        size_t n_conf_files = strv_length((char**) conf_files);
+        if (n_conf_files > 0) {
+                _cleanup_free_ char *rfd_path = NULL, *rfd_escaped = NULL;
+                if (root_fd >= 0) {
+                        (void) fd_get_path(root_fd, &rfd_path);
+                        if (rfd_path && !empty_or_root(rfd_path)) {
+                                rfd_escaped = glob_escape(rfd_path);
+                                if (!rfd_escaped)
+                                        return log_oom_full(level);
+                        }
+                }
+                for (size_t idx = 0; idx < n_conf_files; idx++) {
+                        const char *pat = conf_files[idx];
+                        if (string_is_glob(pat)) {
+                                _cleanup_free_ char *prefixed = NULL;
+                                const char *target = pat;
+                                if (rfd_escaped) {
+                                        prefixed = path_join(rfd_escaped, pat);
+                                        if (!prefixed)
+                                                return log_oom_full(level);
+                                        target = prefixed;
+                                }
+                                _cleanup_strv_free_ char **matches = NULL;
+                                r = safe_glob(target, 0, &matches);
+                                if (r < 0 && r != -ENOENT)
+                                        return log_full_errno(level, r, "Failed to glob %s: %m", target);
+                                if (r >= 0)
+                                        for (size_t m_idx = strv_length(matches); m_idx > 0; m_idx--) {
+                                                const char *m = matches[m_idx - 1];
+                                                const char *rel = rfd_escaped ? path_startswith(m, rfd_path) : m;
+                                                if (!rel)
+                                                        continue;
+                                                if (startswith(pat, "/") && !startswith(rel, "/")) {
+                                                        char *s = strjoin("/", rel);
+                                                        if (!s)
+                                                                return log_oom_full(level);
+                                                        if (strv_consume(&high_to_low, s) < 0)
+                                                                return log_oom_full(level);
+                                                } else if (strv_extend(&high_to_low, rel) < 0)
+                                                        return log_oom_full(level);
+                                        }
+                        } else if (strv_extend(&high_to_low, pat) < 0)
+                                return log_oom_full(level);
+                }
+        }
+
+        STRV_FOREACH(fn, high_to_low) {
+                _cleanup_free_ char *resolved_path = NULL;
+                _cleanup_close_ int cfd = -EBADF;
+                struct stat cst = {};
+
+                r = chaseat(root_fd, root_fd, *fn, CHASE_NONEXISTENT, &resolved_path, &cfd);
                 if (r == -ENOENT)
                         continue;
                 if (r < 0)
                         return log_full_errno(level, r, "Failed to open %s: %m", *fn);
-
-                if (inodes) {
-                        if (fstat(fileno(f), &st) < 0)
-                                return log_full_errno(level, errno, "Failed to stat %s: %m", *fn);
-
-                        if (set_contains(inodes, &st)) {
-                                log_debug("%s: symlink to/symlinked as drop-in, will be read later.", *fn);
+                if (r == 0) {
+                        if (path_equal(skip_leading_slash(resolved_path), "dev/null")) {
+                                log_debug("%s is a mask (symlink to /dev/null), ignoring lower-priority main config files.", *fn);
                                 break;
                         }
+                        continue;
                 }
 
-                r = config_parse(/* unit= */ NULL, *fn, f, sections, lookup, table, flags, userdata, &st);
+                if (fstat(cfd, &cst) < 0)
+                        return log_full_errno(level, errno, "Failed to stat %s: %m", *fn);
+
+                if (stat_may_be_dev_null(&cst)) {
+                        log_debug("%s is a mask (/dev/null), ignoring lower-priority main config files.", *fn);
+                        break;
+                }
+
+                r = stat_verify_regular(&cst);
+                if (r < 0)
+                        return log_full_errno(level, r, "Failed to open %s: %m", *fn);
+
+                if (inodes && set_contains(inodes, &cst)) {
+                        log_debug("%s: symlink to/symlinked as drop-in, will be read later.", *fn);
+                        continue;
+                }
+
+                if (strv_extend(&to_parse, *fn) < 0)
+                        return log_oom_full(level);
+        }
+
+        for (size_t idx = strv_length(to_parse); idx > 0; idx--) {
+                const char *fn = to_parse[idx - 1];
+                _cleanup_fclose_ FILE *f = NULL;
+
+                r = chase_and_fopenat_unlocked(root_fd, root_fd, fn, CHASE_MUST_BE_REGULAR, "re", /* ret_path= */ NULL, &f);
+                if (r == -ENOENT)
+                        continue;
+                if (r < 0)
+                        return log_full_errno(level, r, "Failed to open %s: %m", fn);
+
+                r = config_parse(/* unit= */ NULL, fn, f, sections, lookup, table, flags, userdata, &st);
                 if (r < 0)
                         return r; /* config_parse() logs internally. */
                 assert(r > 0);
 
                 if (ret_stats_by_path) {
-                        r = hashmap_put_stats_by_path(&stats_by_path, *fn, &st);
+                        r = hashmap_put_stats_by_path(&stats_by_path, fn, &st);
                         if (r < 0)
-                                return log_full_errno(level, r, "Failed to save stats of %s: %m", *fn);
+                                return log_full_errno(level, r, "Failed to save stats of %s: %m", fn);
                 }
-
-                break;
         }
 
         /* Then read all the drop-ins. */

@@ -1,13 +1,17 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "conf-parser.h"
 #include "fd-util.h"
 #include "fileio.h"
+#include "hashmap.h"
 #include "log.h"
 #include "mkdir.h"
+#include "path-util.h"
 #include "rm-rf.h"
+#include "string-util.h"
 #include "strv.h"
 #include "tests.h"
 #include "time-util.h"
@@ -502,5 +506,126 @@ TEST(config_parse_standard_file_with_dropins_full) {
         ASSERT_STREQ(E, "eee");
         ASSERT_STREQ(F, NULL);
 }
+
+#ifdef VENDOR_PKG_PREFIX
+TEST(fluffy_vendor_first_user_last) {
+        _cleanup_(rm_rf_physical_and_freep) char *root = NULL;
+        _cleanup_close_ int rfd = -EBADF;
+
+        ASSERT_OK(rfd = mkdtemp_open("/tmp/test-config-fluffy-[1]-XXXXXX", 0, &root));
+        assert_se(mkdir_p_root(root, VENDOR_PKG_PREFIX "/pkg1/etc/systemd", UID_INVALID, GID_INVALID, 0755) >= 0);
+        assert_se(mkdir_p_root(root, VENDOR_PKG_PREFIX "/pkg2/etc/systemd", UID_INVALID, GID_INVALID, 0755) >= 0);
+        assert_se(mkdir_p_root(root, "/etc/systemd", UID_INVALID, GID_INVALID, 0755) >= 0);
+
+        _cleanup_free_ char *c1 = path_join(skip_leading_chars(VENDOR_PKG_PREFIX, "/"), "pkg1/etc/systemd/test.conf");
+        _cleanup_free_ char *c2 = path_join(skip_leading_chars(VENDOR_PKG_PREFIX, "/"), "pkg2/etc/systemd/test.conf");
+        ASSERT_NOT_NULL(c1);
+        ASSERT_NOT_NULL(c2);
+
+        ASSERT_OK(write_string_file_at(rfd, c1,
+                                       "A=pkg1\nB=pkg1\nC=pkg1\n", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(write_string_file_at(rfd, c2,
+                                       "B=pkg2\nC=pkg2\n", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(write_string_file_at(rfd, "etc/systemd/test.conf",
+                                       "C=user\n", WRITE_STRING_FILE_CREATE));
+
+        _cleanup_free_ char *A = NULL, *B = NULL, *C = NULL;
+        const ConfigTableItem items[] = {
+                { NULL, "A", config_parse_string, 0, &A },
+                { NULL, "B", config_parse_string, 0, &B },
+                { NULL, "C", config_parse_string, 0, &C },
+                {}
+        };
+
+        ASSERT_OK(config_parse_standard_file_with_dropins_full(
+                        root,
+                        /* root_fd= */ -EBADF,
+                        "systemd/test.conf",
+                        /* sections= */ NULL,
+                        config_item_table_lookup, items,
+                        CONFIG_PARSE_WARN,
+                        /* userdata= */ NULL,
+                        /* ret_stats_by_path= */ NULL,
+                        /* ret_dropin_files= */ NULL));
+
+        ASSERT_STREQ(A, "pkg1");
+        ASSERT_STREQ(B, "pkg2");
+        ASSERT_STREQ(C, "user");
+
+        /* Masking /etc/systemd/test.conf -> /dev/null must suppress all lower-priority vendor main configs. */
+        A = mfree(A);
+        B = mfree(B);
+        C = mfree(C);
+        assert_se(unlinkat(rfd, "etc/systemd/test.conf", 0) == 0);
+        assert_se(symlinkat("/dev/null", rfd, "etc/systemd/test.conf") == 0);
+
+        ASSERT_OK(config_parse_standard_file_with_dropins_full(
+                        root,
+                        /* root_fd= */ -EBADF,
+                        "systemd/test.conf",
+                        /* sections= */ NULL,
+                        config_item_table_lookup, items,
+                        CONFIG_PARSE_WARN,
+                        /* userdata= */ NULL,
+                        /* ret_stats_by_path= */ NULL,
+                        /* ret_dropin_files= */ NULL));
+
+        ASSERT_NULL(A);
+        ASSERT_NULL(B);
+        ASSERT_NULL(C);
+}
+
+TEST(fluffy_vendor_main_config_cases) {
+        _cleanup_(rm_rf_physical_and_freep) char *root = NULL;
+        _cleanup_close_ int rfd = -EBADF;
+        _cleanup_hashmap_free_ Hashmap *stats = NULL;
+        _cleanup_free_ char *A = NULL, *B = NULL;
+        const ConfigTableItem items[] = {
+                { NULL, "A", config_parse_string, 0, &A },
+                { NULL, "B", config_parse_string, 0, &B },
+                {}
+        };
+
+        ASSERT_OK(rfd = mkdtemp_open("/tmp/test-config-fluffy-cases-XXXXXX", 0, &root));
+        assert_se(mkdir_p_root(root, VENDOR_PKG_PREFIX "/pkg1/etc/systemd", UID_INVALID, GID_INVALID, 0755) >= 0);
+        assert_se(mkdir_p_root(root, "/etc/systemd/test.conf.d", UID_INVALID, GID_INVALID, 0755) >= 0);
+        _cleanup_free_ char *c1 = path_join(skip_leading_chars(VENDOR_PKG_PREFIX, "/"), "pkg1/etc/systemd/test.conf");
+        ASSERT_NOT_NULL(c1);
+
+        /* Every main file read is in the stats. */
+        ASSERT_OK(write_string_file_at(rfd, c1, "A=pkg1\n", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(write_string_file_at(rfd, "etc/systemd/test.conf", "B=user\n", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(config_parse_standard_file_with_dropins_full(
+                        root, /* root_fd= */ -EBADF, "systemd/test.conf", /* sections= */ NULL,
+                        config_item_table_lookup, items, CONFIG_PARSE_WARN, /* userdata= */ NULL,
+                        &stats, /* ret_dropin_files= */ NULL));
+        ASSERT_STREQ(A, "pkg1");
+        ASSERT_STREQ(B, "user");
+        ASSERT_EQ(hashmap_size(stats), 2u);
+        A = mfree(A);
+        B = mfree(B);
+
+        /* A package's main file that is a drop-in too is read as the drop-in only. */
+        ASSERT_OK(write_string_file_at(rfd, "etc/systemd/test.conf.d/50-x.conf", "A=dropin\n", WRITE_STRING_FILE_CREATE));
+        assert_se(unlinkat(rfd, c1, 0) == 0);
+        assert_se(symlinkat("/etc/systemd/test.conf.d/50-x.conf", rfd, c1) == 0);
+        ASSERT_OK(config_parse_standard_file_with_dropins_full(
+                        root, /* root_fd= */ -EBADF, "systemd/test.conf", /* sections= */ NULL,
+                        config_item_table_lookup, items, CONFIG_PARSE_WARN, /* userdata= */ NULL,
+                        /* ret_stats_by_path= */ NULL, /* ret_dropin_files= */ NULL));
+        ASSERT_STREQ(A, "dropin");
+        ASSERT_STREQ(B, "user");
+        A = mfree(A);
+        B = mfree(B);
+
+        /* A main file that is not a regular file is an error. */
+        assert_se(unlinkat(rfd, "etc/systemd/test.conf", 0) == 0);
+        assert_se(mkdirat(rfd, "etc/systemd/test.conf", 0755) == 0);
+        ASSERT_ERROR(config_parse_standard_file_with_dropins_full(
+                        root, /* root_fd= */ -EBADF, "systemd/test.conf", /* sections= */ NULL,
+                        config_item_table_lookup, items, CONFIG_PARSE_WARN, /* userdata= */ NULL,
+                        /* ret_stats_by_path= */ NULL, /* ret_dropin_files= */ NULL), EISDIR);
+}
+#endif
 
 DEFINE_TEST_MAIN(LOG_INFO);
