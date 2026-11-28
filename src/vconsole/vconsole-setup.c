@@ -23,6 +23,7 @@
 #include "locale-util.h"
 #include "log.h"
 #include "main-func.h"
+#include "path-util.h"
 #include "pidref.h"
 #include "proc-cmdline.h"
 #include "process-util.h"
@@ -309,15 +310,17 @@ static int keyboard_load_and_wait(const char *vc, Context *c, bool utf8) {
         if (streq(keymap, "@kernel"))
                 return 0;
 
-        if (access(KBD_LOADKEYS, X_OK) < 0) {
-                if (errno != ENOENT)
-                        return log_error_errno(errno, "Failed to check if '" KBD_LOADKEYS "' is available: %m");
+        _cleanup_free_ char *loadkeys = NULL;
+        r = find_executable(KBD_LOADKEYS, &loadkeys);
+        if (r < 0) {
+                if (r != -ENOENT)
+                        return log_error_errno(r, "Failed to check if '" KBD_LOADKEYS "' is available: %m");
 
                 log_notice("'" KBD_LOADKEYS "' is not available, skipping keyboard mapping setup.");
                 return 0; /* Report that we skipped this */
         }
 
-        args[i++] = KBD_LOADKEYS;
+        args[i++] = loadkeys;
         args[i++] = "-q";
         args[i++] = "-C";
         args[i++] = vc;
@@ -370,9 +373,11 @@ static int font_load_and_wait(int fd, const char *vc, Context *c) {
         if (!font && !font_map && !font_unimap)
                 return 0;
 
-        if (access(KBD_SETFONT, X_OK) < 0) {
-                if (errno != ENOENT)
-                        return log_error_errno(errno, "Failed to check if '" KBD_SETFONT "' is available: %m");
+        _cleanup_free_ char *setfont = NULL;
+        r = find_executable(KBD_SETFONT, &setfont);
+        if (r < 0) {
+                if (r != -ENOENT)
+                        return log_error_errno(r, "Failed to check if '" KBD_SETFONT "' is available: %m");
 
                 log_notice("'" KBD_SETFONT "' is not available, skipping console font setup.");
                 return 0; /* Report that we skipped this */
@@ -388,7 +393,7 @@ static int font_load_and_wait(int fd, const char *vc, Context *c) {
                 return 0; /* Report that we skipped this */
         }
 
-        args[i++] = KBD_SETFONT;
+        args[i++] = setfont;
         args[i++] = "-C";
         args[i++] = vc;
         if (font_map) {
