@@ -95,4 +95,14 @@ TEST(glob_non_glob) {
         assert_se(glob_non_glob_prefix("?", &x) == -ENOENT);
 }
 
+TEST(glob_escape) {
+        _cleanup_free_ char *a = NULL, *b = NULL;
+
+        ASSERT_NOT_NULL(a = glob_escape("/tmp/plain"));
+        ASSERT_STREQ(a, "/tmp/plain");
+
+        ASSERT_NOT_NULL(b = glob_escape("/tmp/x[1]*?{a,b}~\\y"));
+        ASSERT_STREQ(b, "/tmp/x\\[1\\]\\*\\?\\{a,b\\}\\~\\\\y");
+}
+
 DEFINE_TEST_MAIN(LOG_INFO);

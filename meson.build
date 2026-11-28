@@ -1003,6 +1003,10 @@ default_user_path = get_option('user-path')
 if default_user_path != ''
         conf.set_quoted('DEFAULT_USER_PATH', default_user_path)
 endif
+vendor_pkg_prefix = get_option('vendor-pkg-prefix')
+if vendor_pkg_prefix != ''
+        conf.set_quoted('VENDOR_PKG_PREFIX', vendor_pkg_prefix)
+endif
 
 #####################################################################
 

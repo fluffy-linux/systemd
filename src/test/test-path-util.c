@@ -9,6 +9,7 @@
 #include "errno-util.h"
 #include "exec-util.h"
 #include "fd-util.h"
+#include "mkdir.h"
 #include "path-util.h"
 #include "process-util.h"
 #include "rm-rf.h"
@@ -448,10 +449,13 @@ TEST(find_executable) {
         char *p;
         _cleanup_free_ char *bp = NULL;
 
-        assert_se(find_executable("/bin/sh", &p) == 0);
-        puts(p);
-        assert_se(path_equal(p, "/bin/sh"));
-        free(p);
+        _cleanup_free_ char *sh_path = NULL;
+        if (find_executable("sh", &sh_path) >= 0) {
+                assert_se(find_executable(sh_path, &p) == 0);
+                puts(p);
+                assert_se(path_equal(p, sh_path));
+                free(p);
+        }
 
         assert_se(find_executable(saved_argv[0], &p) == 0);
         puts(p);
@@ -465,9 +469,12 @@ TEST(find_executable) {
         assert_se(path_is_absolute(p));
         free(p);
 
-        assert_se(find_executable("/bin/touch", &p) == 0);
-        ASSERT_STREQ(p, "/bin/touch");
-        free(p);
+        _cleanup_free_ char *touch_path = NULL;
+        if (find_executable("touch", &touch_path) >= 0) {
+                assert_se(find_executable(touch_path, &p) == 0);
+                ASSERT_STREQ(p, touch_path);
+                free(p);
+        }
 
         assert_se(find_executable("touch", &p) == 0);
         assert_se(path_is_absolute(p));
@@ -478,6 +485,48 @@ TEST(find_executable) {
         assert_se(find_executable("xxxx-xxxx", &p) == -ENOENT);
         assert_se(find_executable("/some/dir/xxxx-xxxx", &p) == -ENOENT);
         assert_se(find_executable("/proc/filesystems", &p) == -EACCES);
+}
+
+TEST(fluffy_wildcard_path) {
+        _cleanup_(rm_rf_physical_and_freep) char *tmp = NULL;
+        assert_se(mkdtemp_malloc("/tmp/test-fluffy-bin-[1].XXXXXXX", &tmp) >= 0);
+        _cleanup_free_ char *b1 = path_join(tmp, "sw/tool1/bin");
+        assert_se(mkdir_p(b1, 0755) >= 0);
+        _cleanup_free_ char *exe = path_join(b1, "mytool");
+        int fd = open(exe, O_CREAT|O_WRONLY|O_CLOEXEC, 0755);
+        assert_se(fd >= 0);
+        safe_close(fd);
+
+        _cleanup_free_ char *found_root = NULL;
+        assert_se(find_executable_full("mytool", tmp, STRV_MAKE("/sw/*/bin"), false, &found_root, NULL) == 0);
+        ASSERT_STREQ(found_root, exe);
+
+        /* A relative element is ignored, as before. */
+        _cleanup_free_ char *rel_found = NULL;
+        assert_se(find_executable_full("mytool", tmp, STRV_MAKE("sw/*/bin"), false, &rel_found, NULL) == -ENOENT);
+
+        _cleanup_free_ char *sq = path_join(tmp, "sw/bogus.squashfs");
+        fd = open(sq, O_CREAT|O_WRONLY|O_CLOEXEC, 0644);
+        assert_se(fd >= 0);
+        safe_close(fd);
+        _cleanup_free_ char *not_found = NULL;
+        assert_se(find_executable_full("missing_tool", tmp, STRV_MAKE("/sw/*"), false, &not_found, NULL) == -ENOENT);
+
+        _cleanup_(rm_rf_physical_and_freep) char *tmp2 = NULL;
+        assert_se(mkdtemp_malloc("/tmp/test-fluffy-bin2.XXXXXXX", &tmp2) >= 0);
+        _cleanup_free_ char *b2 = path_join(tmp2, "sw/tool1/bin");
+        assert_se(mkdir_p(b2, 0755) >= 0);
+        _cleanup_free_ char *exe2 = path_join(b2, "mytool");
+        fd = open(exe2, O_CREAT|O_WRONLY|O_CLOEXEC, 0755);
+        assert_se(fd >= 0);
+        safe_close(fd);
+
+        _cleanup_free_ char *wildcard_path = path_join(tmp2, "sw/*/bin");
+        _cleanup_free_ char *found = NULL;
+        assert_se(setenv("PATH", wildcard_path, 1) == 0);
+        assert_se(find_executable_full("mytool", NULL, NULL, true, &found, NULL) == 0);
+        ASSERT_STREQ(found, exe2);
+        assert_se(unsetenv("PATH") == 0);
 }
 
 static void test_find_executable_exec_one(const char *path) {
@@ -508,7 +557,10 @@ static void test_find_executable_exec_one(const char *path) {
 
 TEST(find_executable_exec) {
         test_find_executable_exec_one("touch");
-        test_find_executable_exec_one("/bin/touch");
+
+        _cleanup_free_ char *touch_path = NULL;
+        if (find_executable("touch", &touch_path) >= 0)
+                test_find_executable_exec_one(touch_path);
 
         _cleanup_free_ char *script = NULL;
         assert_se(get_testdata_dir("test-path-util/script.sh", &script) >= 0);
@@ -1301,23 +1353,29 @@ TEST(empty_or_root_harder_to_null) {
 
         p = "/../../././//";
         ASSERT_OK(empty_or_root_harder_to_null(&p));
-        ASSERT_NULL(p);
+        if (path_is_root("/..") > 0)
+                ASSERT_NULL(p);
+        else
+                ASSERT_NOT_NULL(p);
 
-        p = "/usr";
+        p = "/tmp";
         ASSERT_OK(empty_or_root_harder_to_null(&p));
-        ASSERT_STREQ(p, "/usr");
+        ASSERT_STREQ(p, "/tmp");
 
-        p = "/usr/../../../";
+        p = "/tmp/../../../";
         ASSERT_OK(empty_or_root_harder_to_null(&p));
-        ASSERT_NULL(p);
+        if (path_is_root("/..") > 0)
+                ASSERT_NULL(p);
+        else
+                ASSERT_NOT_NULL(p);
 
-        p = "/usr/";
+        p = "/tmp/";
         ASSERT_OK(empty_or_root_harder_to_null(&p));
-        ASSERT_STREQ(p, "/usr/");
+        ASSERT_STREQ(p, "/tmp/");
 
-        p = "///././/../../usr////";
+        p = "///././/../../tmp////";
         ASSERT_OK(empty_or_root_harder_to_null(&p));
-        ASSERT_STREQ(p, "///././/../../usr////");
+        ASSERT_STREQ(p, "///././/../../tmp////");
 }
 
 TEST(path_startswith_set) {

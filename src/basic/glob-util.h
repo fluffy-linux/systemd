@@ -20,3 +20,4 @@ int glob_extend(char ***strv, const char *path, int flags);
 int glob_non_glob_prefix(const char *path, char **ret);
 
 bool string_is_glob(const char *p) _pure_;
+char* glob_escape(const char *s);

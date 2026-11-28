@@ -85,6 +85,8 @@ option('log-trace', type : 'boolean', value : false,
        description : 'enable low level debug logging')
 option('user-path', type : 'string',
        description : '$PATH to use for user sessions')
+option('vendor-pkg-prefix', type : 'string', value : '',
+       description : 'wildcard package prefix (e.g. /sw) for late-bound vendor discovery')
 
 option('utmp', type : 'boolean',
        description : 'support for utmp/wtmp log handling')

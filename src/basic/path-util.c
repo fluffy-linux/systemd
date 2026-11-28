@@ -711,6 +711,76 @@ int open_and_check_executable(const char *name, const char *root, char **ret_pat
         return 0;
 }
 
+static int find_executable_in_element(
+                const char *element,
+                const char *name,
+                const char *root,
+                const char *root_abs,
+                const char *root_escaped,
+                char **ret_filename,
+                int *ret_fd,
+                int *last_error) {
+
+        int r;
+
+        assert(element);
+        assert(name);
+        assert(last_error);
+
+        if (!path_is_absolute(element)) {
+                log_debug("Exec search path '%s' isn't absolute, ignoring.", element);
+                return 0;
+        }
+
+        if (string_is_glob(element)) {
+                _cleanup_free_ char *prefixed = NULL;
+                const char *target = element;
+                if (root_escaped) {
+                        prefixed = path_join(root_escaped, element);
+                        if (!prefixed)
+                                return -ENOMEM;
+                        target = prefixed;
+                }
+
+                _cleanup_strv_free_ char **matches = NULL;
+                r = safe_glob(target, GLOB_ONLYDIR, &matches);
+                if (r < 0 && r != -ENOENT)
+                        return r;
+                if (r >= 0) {
+                        STRV_FOREACH(dir, matches) {
+                                const char *rel = root_escaped ? path_startswith(*dir, root_abs) : *dir;
+                                if (!rel)
+                                        continue;
+
+                                _cleanup_free_ char *full_path = root_escaped
+                                        ? path_join("/", rel, name)
+                                        : path_join(rel, name);
+                                if (!full_path)
+                                        return -ENOMEM;
+
+                                r = open_and_check_executable(full_path, root, ret_filename, ret_fd);
+                                if (r >= 0)
+                                        return 1;
+                                if (r != -EACCES)
+                                        *last_error = r;
+                        }
+                }
+                return 0;
+        }
+
+        _cleanup_free_ char *full_path = path_join(element, name);
+        if (!full_path)
+                return -ENOMEM;
+
+        r = open_and_check_executable(full_path, root, ret_filename, ret_fd);
+        if (r >= 0) /* Found it! */
+                return 1;
+        /* PATH entries which we don't have access to are ignored, as per tradition. */
+        if (r != -EACCES)
+                *last_error = r;
+        return 0;
+}
+
 int find_executable_full(
                 const char *name,
                 const char *root,
@@ -726,24 +796,24 @@ int find_executable_full(
         if (is_path(name))
                 return open_and_check_executable(name, root, ret_filename, ret_fd);
 
+        _cleanup_free_ char *root_abs = NULL, *root_escaped = NULL;
+        if (root && !empty_or_root(root)) {
+                r = path_make_absolute_cwd(root, &root_abs);
+                if (r < 0)
+                        return r;
+                path_simplify(root_abs);
+                root_escaped = glob_escape(root_abs);
+                if (!root_escaped)
+                        return -ENOMEM;
+        }
+
         if (exec_search_path) {
                 STRV_FOREACH(element, exec_search_path) {
-                        _cleanup_free_ char *full_path = NULL;
-
-                        if (!path_is_absolute(*element)) {
-                                log_debug("Exec search path '%s' isn't absolute, ignoring.", *element);
-                                continue;
-                        }
-
-                        full_path = path_join(*element, name);
-                        if (!full_path)
-                                return -ENOMEM;
-
-                        r = open_and_check_executable(full_path, root, ret_filename, ret_fd);
-                        if (r >= 0)
+                        r = find_executable_in_element(*element, name, root, root_abs, root_escaped, ret_filename, ret_fd, &last_error);
+                        if (r < 0)
+                                return r;
+                        if (r > 0)
                                 return 0;
-                        if (r != -EACCES)
-                                last_error = r;
                 }
                 return last_error;
         }
@@ -767,20 +837,11 @@ int find_executable_full(
                 if (r == 0)
                         break;
 
-                if (!path_is_absolute(element)) {
-                        log_debug("Exec search path '%s' isn't absolute, ignoring.", element);
-                        continue;
-                }
-
-                if (!path_extend(&element, name))
-                        return -ENOMEM;
-
-                r = open_and_check_executable(element, root, ret_filename, ret_fd);
-                if (r >= 0) /* Found it! */
+                r = find_executable_in_element(element, name, root, root_abs, root_escaped, ret_filename, ret_fd, &last_error);
+                if (r < 0)
+                        return r;
+                if (r > 0)
                         return 0;
-                /* PATH entries which we don't have access to are ignored, as per tradition. */
-                if (r != -EACCES)
-                        last_error = r;
         }
 
         return last_error;
