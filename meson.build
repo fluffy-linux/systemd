@@ -1007,6 +1007,10 @@ vendor_pkg_prefix = get_option('vendor-pkg-prefix')
 if vendor_pkg_prefix != ''
         conf.set_quoted('VENDOR_PKG_PREFIX', vendor_pkg_prefix)
 endif
+kernel_modules_dir = get_option('kernel-modules-dir')
+if kernel_modules_dir != ''
+        conf.set_quoted('KERNEL_MODULES_DIR', kernel_modules_dir)
+endif
 
 #####################################################################
 

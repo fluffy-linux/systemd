@@ -180,6 +180,9 @@ static const MountEntry private_bpf_no_table[] = {
 
 /* ProtectKernelModules= option */
 static const MountEntry protect_kernel_modules_table[] = {
+#ifdef KERNEL_MODULES_DIR
+        { KERNEL_MODULES_DIR,    MOUNT_INACCESSIBLE, true  },
+#endif
         { "/usr/lib/modules",    MOUNT_INACCESSIBLE, true  },
 };
 
