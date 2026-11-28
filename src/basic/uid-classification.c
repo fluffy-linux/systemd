@@ -122,14 +122,14 @@ bool uid_is_system(uid_t uid) {
         const UGIDAllocationRange *defs;
         assert_se(defs = acquire_ugid_allocation_range());
 
-        return uid <= defs->system_uid_max;
+        return uid <= defs->system_uid_max || (uid >= UINT32_C(0x40000000) && uid <= UINT32_C(0x7FFFFFFF));
 }
 
 bool gid_is_system(gid_t gid) {
         const UGIDAllocationRange *defs;
         assert_se(defs = acquire_ugid_allocation_range());
 
-        return gid <= defs->system_gid_max;
+        return gid <= defs->system_gid_max || (gid >= UINT32_C(0x40000000) && gid <= UINT32_C(0x7FFFFFFF));
 }
 
 bool uid_for_system_journal(uid_t uid) {

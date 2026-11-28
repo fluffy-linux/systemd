@@ -75,6 +75,10 @@ TEST(uid_is_system) {
 
         uid = getuid();
         log_info("uid_is_system("UID_FMT") = %s", uid, yes_no(uid_is_system(uid)));
+
+        assert_se(uid_is_system(UINT32_C(1073741824)));
+        assert_se(uid_is_system(UINT32_C(2147483647)));
+        assert_se(!uid_is_system(UINT32_C(1000)));
 }
 
 TEST(gid_is_system) {
@@ -86,6 +90,10 @@ TEST(gid_is_system) {
 
         gid = getgid();
         log_info("gid_is_system("GID_FMT") = %s", gid, yes_no(gid_is_system(gid)));
+
+        assert_se(gid_is_system(UINT32_C(1073741824)));
+        assert_se(gid_is_system(UINT32_C(2147483647)));
+        assert_se(!gid_is_system(UINT32_C(1000)));
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);
