@@ -910,15 +910,17 @@ static int condition_test_needs_update(Condition *c, char **env) {
         /* Any other failure means we should allow the condition to be true, so that we rather invoke too
          * many update tools than too few. */
 
+        if (lstat("/usr/", &usr) < 0) {
+                if (errno == ENOENT)
+                        return false;
+                log_debug_errno(errno, "Failed to stat() /usr/, assuming an update is needed: %m");
+                return true;
+        }
+
         p = strjoina(c->parameter, "/.updated");
         if (lstat(p, &other) < 0) {
                 if (errno != ENOENT)
                         log_debug_errno(errno, "Failed to stat() '%s', assuming an update is needed: %m", p);
-                return true;
-        }
-
-        if (lstat("/usr/", &usr) < 0) {
-                log_debug_errno(errno, "Failed to stat() /usr/, assuming an update is needed: %m");
                 return true;
         }
 

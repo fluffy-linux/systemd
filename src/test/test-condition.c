@@ -1692,4 +1692,17 @@ TEST(condition_test_fluffy_glob) {
         }
 }
 
+TEST(condition_test_needs_update_without_usr) {
+        _cleanup_(rm_rf_physical_and_freep) char *tmp = NULL;
+        Condition *c;
+
+        if (access("/usr/", F_OK) >= 0)
+                return (void) log_tests_skipped("/usr exists");
+
+        ASSERT_OK(mkdtemp_malloc("/tmp/test-needs-update.XXXXXXX", &tmp));
+        ASSERT_NOT_NULL(c = condition_new(CONDITION_NEEDS_UPDATE, tmp, false, false));
+        ASSERT_OK_ZERO(condition_test(c, environ));
+        condition_free(c);
+}
+
 DEFINE_TEST_MAIN(LOG_DEBUG);
