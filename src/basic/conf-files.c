@@ -10,6 +10,7 @@
 #include "errno-util.h"
 #include "fd-util.h"
 #include "fileio.h"
+#include "glob-util.h"
 #include "glyph-util.h"
 #include "hashmap.h"
 #include "log.h"
@@ -631,6 +632,61 @@ static int conf_files_list_impl(
                 r = conf_file_new_at(replacement, root, rfd, flags & CONF_FILES_WARN, &c);
                 if (r < 0)
                         return r;
+        }
+
+        _cleanup_strv_free_ char **expanded_dirs = NULL;
+        bool has_glob = false;
+        STRV_FOREACH(p, dirs)
+                if (string_is_glob(*p)) {
+                        has_glob = true;
+                        break;
+                }
+        if (has_glob) {
+                expanded_dirs = strv_new(NULL);
+                if (!expanded_dirs)
+                        return log_oom_full(conf_files_log_level(flags));
+
+                _cleanup_free_ char *rfd_path = NULL, *rfd_escaped = NULL;
+                if (rfd >= 0) {
+                        (void) fd_get_path(rfd, &rfd_path);
+                        if (rfd_path && !empty_or_root(rfd_path)) {
+                                rfd_escaped = glob_escape(rfd_path);
+                                if (!rfd_escaped)
+                                        return log_oom_full(conf_files_log_level(flags));
+                        }
+                }
+                STRV_FOREACH(p, dirs) {
+                        if (string_is_glob(*p)) {
+                                _cleanup_free_ char *prefixed = NULL;
+                                const char *target = *p;
+                                if (rfd_escaped) {
+                                        prefixed = path_join(rfd_escaped, *p);
+                                        if (!prefixed)
+                                                return log_oom_full(conf_files_log_level(flags));
+                                        target = prefixed;
+                                }
+                                _cleanup_strv_free_ char **matches = NULL;
+                                r = safe_glob(target, 0, &matches);
+                                if (r < 0 && r != -ENOENT)
+                                        return log_full_errno(conf_files_log_level(flags), r, "Failed to glob '%s': %m", target);
+                                if (r >= 0)
+                                        STRV_FOREACH(m, matches) {
+                                                const char *rel = rfd_escaped ? path_startswith(*m, rfd_path) : *m;
+                                                if (!rel)
+                                                        continue;
+                                                if (startswith(*p, "/") && !startswith(rel, "/")) {
+                                                        char *s = strjoin("/", rel);
+                                                        if (!s)
+                                                                return log_oom_full(conf_files_log_level(flags));
+                                                        if (strv_consume(&expanded_dirs, s) < 0)
+                                                                return log_oom_full(conf_files_log_level(flags));
+                                                } else if (strv_extend(&expanded_dirs, rel) < 0)
+                                                        return log_oom_full(conf_files_log_level(flags));
+                                        }
+                        } else if (strv_extend(&expanded_dirs, *p) < 0)
+                                return log_oom_full(conf_files_log_level(flags));
+                }
+                dirs = (const char * const *) expanded_dirs;
         }
 
         STRV_FOREACH(p, dirs) {

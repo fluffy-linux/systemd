@@ -11,6 +11,8 @@
 #include "fd-util.h"
 #include "fileio.h"
 #include "fs-util.h"
+#include "glob-util.h"
+#include "mkdir.h"
 #include "path-util.h"
 #include "rm-rf.h"
 #include "string-util.h"
@@ -480,6 +482,44 @@ TEST(conf_files_list) {
         ASSERT_STREQ(inserted, strjoina(t, "/dir4/x.conf"));
         result = strv_free(result);
         inserted = mfree(inserted);
+}
+
+TEST(fluffy_glob_conf_files_at) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+        _cleanup_strv_free_ char **result = NULL;
+
+        tfd = ASSERT_OK(mkdtemp_open("/tmp/test-conf-files-fluffy-XXXXXX", O_PATH, &t));
+        assert_se(mkdir_p_root(t, "/etc/foo.d", UID_INVALID, GID_INVALID, 0755) >= 0);
+        assert_se(mkdir_p_root(t, "/pkgs/pkg1/etc/foo.d", UID_INVALID, GID_INVALID, 0755) >= 0);
+        assert_se(mkdir_p_root(t, "/pkgs/pkg2/lib/foo.d", UID_INVALID, GID_INVALID, 0755) >= 0);
+
+        ASSERT_OK(write_string_file_at(tfd, "pkgs/pkg1/etc/foo.d/10-a.conf", "a=pkg1\n", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(write_string_file_at(tfd, "pkgs/pkg2/lib/foo.d/20-b.conf", "b=pkg2\n", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(write_string_file_at(tfd, "pkgs/pkg1/etc/foo.d/30-override.conf", "x=vendor\n", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(write_string_file_at(tfd, "etc/foo.d/30-override.conf", "x=user\n", WRITE_STRING_FILE_CREATE));
+
+        const char * const dirs[] = { "/etc/foo.d", "/pkgs/*/etc/foo.d", "/pkgs/*/lib/foo.d", NULL };
+        ASSERT_OK(conf_files_list_strv_at(&result, ".conf", tfd, CONF_FILES_REGULAR | CONF_FILES_FILTER_MASKED, dirs));
+        ASSERT_TRUE(strv_equal(result, STRV_MAKE("pkgs/pkg1/etc/foo.d/10-a.conf",
+                                                 "pkgs/pkg2/lib/foo.d/20-b.conf",
+                                                 "etc/foo.d/30-override.conf")));
+
+        /* The same, with absolute directories and no root. */
+        _cleanup_strv_free_ char **abs_result = NULL;
+        _cleanup_free_ char *e = glob_escape(t);
+        ASSERT_NOT_NULL(e);
+        _cleanup_free_ char *etc = path_join(t, "etc/foo.d"), *pkgs_etc = path_join(e, "pkgs/*/etc/foo.d"),
+                *pkgs_lib = path_join(e, "pkgs/*/lib/foo.d");
+        ASSERT_NOT_NULL(etc);
+        ASSERT_NOT_NULL(pkgs_etc);
+        ASSERT_NOT_NULL(pkgs_lib);
+        ASSERT_OK(conf_files_list_strv(&abs_result, ".conf", NULL, CONF_FILES_REGULAR | CONF_FILES_FILTER_MASKED,
+                                       STRV_MAKE_CONST(etc, pkgs_etc, pkgs_lib)));
+        ASSERT_EQ(strv_length(abs_result), 3u);
+        ASSERT_TRUE(endswith(abs_result[0], "/pkgs/pkg1/etc/foo.d/10-a.conf"));
+        ASSERT_TRUE(endswith(abs_result[1], "/pkgs/pkg2/lib/foo.d/20-b.conf"));
+        ASSERT_TRUE(path_equal(abs_result[2], strjoina(etc, "/30-override.conf")));
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);

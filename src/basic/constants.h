@@ -36,15 +36,29 @@
 
 /* Return a nulstr for a standard cascade of configuration paths, suitable to pass to
  * conf_files_list_nulstr() to implement drop-in directories for extending configuration files. */
+#ifdef VENDOR_PKG_PREFIX
+#  define CONF_PATHS_VENDOR_NULSTR(n)           \
+        VENDOR_PKG_PREFIX "/*/etc/" n "\0"      \
+        VENDOR_PKG_PREFIX "/*/lib/" n "\0"
+#  define CONF_PATHS_VENDOR(n)                  \
+        VENDOR_PKG_PREFIX "/*/etc/" n,          \
+        VENDOR_PKG_PREFIX "/*/lib/" n,
+#else
+#  define CONF_PATHS_VENDOR_NULSTR(n)
+#  define CONF_PATHS_VENDOR(n)
+#endif
+
 #define CONF_PATHS_NULSTR(n)                    \
         "/etc/" n "\0"                          \
         "/run/" n "\0"                          \
+        CONF_PATHS_VENDOR_NULSTR(n)             \
         "/usr/local/lib/" n "\0"                \
         "/usr/lib/" n "\0"
 
 #define CONF_PATHS(n)                           \
         "/etc/" n,                              \
         "/run/" n,                              \
+        CONF_PATHS_VENDOR(n)                    \
         "/usr/local/lib/" n,                    \
         "/usr/lib/" n
 
