@@ -234,14 +234,22 @@ static const MountEntry protect_control_groups_strict_table[] = {
 
 /* ProtectSystem=yes */
 static const MountEntry protect_system_yes_table[] = {
+#ifdef VENDOR_PKG_PREFIX
+        { VENDOR_PKG_PREFIX,     MOUNT_READ_ONLY,     false },
+#else
         { "/usr",                MOUNT_READ_ONLY,     false },
+#endif
         { "/boot",               MOUNT_READ_ONLY,     true  },
         { "/efi",                MOUNT_READ_ONLY,     true  },
 };
 
 /* ProtectSystem=full includes ProtectSystem=yes */
 static const MountEntry protect_system_full_table[] = {
+#ifdef VENDOR_PKG_PREFIX
+        { VENDOR_PKG_PREFIX,     MOUNT_READ_ONLY,     false },
+#else
         { "/usr",                MOUNT_READ_ONLY,     false },
+#endif
         { "/boot",               MOUNT_READ_ONLY,     true  },
         { "/efi",                MOUNT_READ_ONLY,     true  },
         { "/etc",                MOUNT_READ_ONLY,     false },
