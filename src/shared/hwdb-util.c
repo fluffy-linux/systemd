@@ -28,6 +28,10 @@
 
 static const char* const conf_file_dirs[] = {
         "/etc/udev/hwdb.d",
+#ifdef VENDOR_PKG_PREFIX
+        VENDOR_PKG_PREFIX "/*/etc/udev/hwdb.d",
+        VENDOR_PKG_PREFIX "/*/lib/udev/hwdb.d",
+#endif
         UDEVLIBEXECDIR "/hwdb.d",
         NULL
 };
