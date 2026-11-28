@@ -1119,6 +1119,18 @@ static int condition_test_directory_not_empty(Condition *c, char **env) {
         assert(c->parameter);
         assert(c->type == CONDITION_DIRECTORY_NOT_EMPTY);
 
+        if (string_is_glob(c->parameter)) {
+                _cleanup_strv_free_ char **matches = NULL;
+                if (safe_glob(c->parameter, 0, &matches) < 0)
+                        return false;
+                STRV_FOREACH(m, matches) {
+                        r = dir_is_empty(*m, /* ignore_hidden_or_backup= */ true);
+                        if (r <= 0 && !IN_SET(r, -ENOENT, -ENOTDIR))
+                                return true;
+                }
+                return false;
+        }
+
         r = dir_is_empty(c->parameter, /* ignore_hidden_or_backup= */ true);
         return r <= 0 && !IN_SET(r, -ENOENT, -ENOTDIR);
 }
@@ -1129,6 +1141,16 @@ static int condition_test_file_not_empty(Condition *c, char **env) {
         assert(c);
         assert(c->parameter);
         assert(c->type == CONDITION_FILE_NOT_EMPTY);
+
+        if (string_is_glob(c->parameter)) {
+                _cleanup_strv_free_ char **matches = NULL;
+                if (safe_glob(c->parameter, 0, &matches) < 0)
+                        return false;
+                STRV_FOREACH(m, matches)
+                        if (stat(*m, &st) >= 0 && S_ISREG(st.st_mode) && st.st_size > 0)
+                                return true;
+                return false;
+        }
 
         return (stat(c->parameter, &st) >= 0 &&
                 S_ISREG(st.st_mode) &&

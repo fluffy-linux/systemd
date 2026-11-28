@@ -29,6 +29,7 @@
 #include "log.h"
 #include "nulstr-util.h"
 #include "os-util.h"
+#include "mkdir.h"
 #include "path-util.h"
 #include "psi-util.h"
 #include "rm-rf.h"
@@ -1647,6 +1648,48 @@ TEST(condition_test_kernel_module_loaded) {
         condition = ASSERT_NOT_NULL(condition_new(CONDITION_KERNEL_MODULE_LOADED, "idefinitelydontexist", /* trigger= */ false, /* negate= */ false));
         ASSERT_OK_ZERO(condition_test(condition, environ));
         condition_free(condition);
+}
+
+TEST(condition_test_fluffy_glob) {
+        _cleanup_(rm_rf_physical_and_freep) char *tmp = NULL;
+        ASSERT_OK(mkdtemp_malloc("/tmp/test-fluffy-cond.XXXXXXX", &tmp));
+
+        _cleanup_free_ char *d1 = path_join(tmp, "sw/pkg1/lib/modules-load.d");
+        ASSERT_OK(mkdir_p(d1, 0755));
+        _cleanup_free_ char *f1 = path_join(d1, "test.conf");
+        ASSERT_OK(write_string_file(f1, "loop\n", WRITE_STRING_FILE_CREATE));
+
+        _cleanup_free_ char *dir_glob = path_join(tmp, "sw/*/lib/modules-load.d");
+        Condition *c = condition_new(CONDITION_DIRECTORY_NOT_EMPTY, dir_glob, false, false);
+        ASSERT_NOT_NULL(c);
+        ASSERT_OK_POSITIVE(condition_test(c, environ));
+        condition_free(c);
+
+        _cleanup_free_ char *file_glob = path_join(tmp, "sw/*/lib/modules-load.d/test.conf");
+        c = condition_new(CONDITION_FILE_NOT_EMPTY, file_glob, false, false);
+        ASSERT_NOT_NULL(c);
+        ASSERT_OK_POSITIVE(condition_test(c, environ));
+        condition_free(c);
+
+        /* An empty file and an empty directory don't count, nor does a wildcard matching nothing. */
+        _cleanup_free_ char *d2 = path_join(tmp, "sw/pkg2/lib/empty.d");
+        ASSERT_OK(mkdir_p(d2, 0755));
+        _cleanup_free_ char *f2 = path_join(tmp, "sw/pkg2/lib/zero.conf");
+        ASSERT_OK(write_string_file(f2, "", WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_AVOID_NEWLINE));
+
+        FOREACH_STRING(pattern, "sw/*/lib/empty.d", "sw/nothing_*/lib") {
+                _cleanup_free_ char *g = path_join(tmp, pattern);
+                ASSERT_NOT_NULL(c = condition_new(CONDITION_DIRECTORY_NOT_EMPTY, g, false, false));
+                ASSERT_OK_ZERO(condition_test(c, environ));
+                condition_free(c);
+        }
+
+        FOREACH_STRING(pattern, "sw/*/lib/zero.conf", "sw/nothing_*/x.conf") {
+                _cleanup_free_ char *g = path_join(tmp, pattern);
+                ASSERT_NOT_NULL(c = condition_new(CONDITION_FILE_NOT_EMPTY, g, false, false));
+                ASSERT_OK_ZERO(condition_test(c, environ));
+                condition_free(c);
+        }
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);
