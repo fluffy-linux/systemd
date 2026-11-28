@@ -1032,6 +1032,9 @@ static int condition_test_path_exists(Condition *c, char **env) {
         assert(c->parameter);
         assert(c->type == CONDITION_PATH_EXISTS);
 
+        if (!path_is_absolute(c->parameter))
+                return find_executable(c->parameter, NULL) >= 0;
+
         return access(c->parameter, F_OK) >= 0;
 }
 
@@ -1138,6 +1141,9 @@ static int condition_test_file_is_executable(Condition *c, char **env) {
         assert(c);
         assert(c->parameter);
         assert(c->type == CONDITION_FILE_IS_EXECUTABLE);
+
+        if (!path_is_absolute(c->parameter))
+                return find_executable(c->parameter, NULL) >= 0;
 
         return (stat(c->parameter, &st) >= 0 &&
                 S_ISREG(st.st_mode) &&

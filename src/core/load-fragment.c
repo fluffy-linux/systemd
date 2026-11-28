@@ -3052,7 +3052,11 @@ int config_parse_unit_condition_path(
                 return 0;
         }
 
-        r = path_simplify_and_warn(p, PATH_CHECK_ABSOLUTE, unit, filename, line, lvalue);
+        PathSimplifyWarnFlags check_flags = PATH_CHECK_ABSOLUTE;
+        if (IN_SET(t, CONDITION_PATH_EXISTS, CONDITION_FILE_IS_EXECUTABLE) && filename_is_valid(p))
+                check_flags = 0;
+
+        r = path_simplify_and_warn(p, check_flags, unit, filename, line, lvalue);
         if (r < 0)
                 return 0;
 
