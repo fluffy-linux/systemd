@@ -58,7 +58,7 @@ static int do_remount(const char *path, bool force_rw, Hashmap **pids) {
                 return r;
         if (r == 0) {
                 /* Child */
-                execv(MOUNT_PATH,
+                execvp(MOUNT_PATH,
                       STRV_MAKE(MOUNT_PATH,
                                 path,
                                 "-o",

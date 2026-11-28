@@ -723,7 +723,11 @@ static int run_as_mount_helper(int argc, char *argv[]) {
 
         /* NB: we do not honour $PATH here, since as plugin to /bin/mount we might be called in a setuid()
          * context, and hence don't want to chain to programs potentially under user control. */
-        execv("/bin/mount", cmdline);
+        _cleanup_free_ char *mount_bin = NULL;
+        r = find_executable_full("mount", /* root= */ NULL, /* exec_search_path= */ NULL, /* use_path_envvar= */ false, &mount_bin, /* ret_fd= */ NULL);
+        if (r < 0)
+                return log_error_errno(r, "Failed to find mount tool: %m");
+        execv(mount_bin, cmdline);
         return log_error_errno(errno, "Failed to execute mount tool: %m");
 }
 

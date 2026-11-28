@@ -119,7 +119,7 @@ static int run(int argc, char *argv[]) {
 
                 /* Child */
 
-                execv(cmdline[0], (char**) cmdline);
+                execvp(cmdline[0], (char**) cmdline);
                 _exit(EXIT_FAILURE); /* Operational error */
         }
 

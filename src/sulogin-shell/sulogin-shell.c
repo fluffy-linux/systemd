@@ -75,7 +75,7 @@ static int fork_wait(const char* const cmdline[]) {
                 return r;
         if (r == 0) {
                 /* Child */
-                execv(cmdline[0], (char**) cmdline);
+                execvp(cmdline[0], (char**) cmdline);
                 log_error_errno(errno, "Failed to execute %s: %m", cmdline[0]);
                 _exit(EXIT_FAILURE); /* Operational error */
         }

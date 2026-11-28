@@ -146,7 +146,7 @@ static int load_kexec_kernel(void) {
         /* Fall back to kexec binary for architectures without kexec_file_load() or when the
          * syscall fails (e.g. the kernel's kexec handler doesn't support this image format
          * but kexec-tools might via the older kexec_load() code path). */
-        if (access(KEXEC, X_OK) < 0)
+        if (find_executable(KEXEC, NULL) < 0)
                 return log_error_errno(errno, KEXEC " is not available: %m");
 
         r = pidref_safe_fork(
@@ -165,7 +165,7 @@ static int load_kexec_kernel(void) {
                 };
 
                 /* Child */
-                execv(args[0], (char * const *) args);
+                execvp(args[0], (char * const *) args);
                 _exit(EXIT_FAILURE);
         }
 
