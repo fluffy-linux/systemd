@@ -11,6 +11,7 @@
 #include "escape.h"
 #include "fd-util.h"
 #include "fs-util.h"
+#include "glob-util.h"
 #include "glyph-util.h"
 #include "log.h"
 #include "os-util.h"
@@ -176,13 +177,47 @@ int open_os_release_at(int rfd, char **ret_path, int *ret_fd) {
         if (e)
                 return chaseat(rfd, rfd, e, /* flags= */ 0, ret_path, ret_fd);
 
-        FOREACH_STRING(path, "/etc/os-release", "/usr/lib/os-release") {
-                r = chaseat(rfd, rfd, path, /* flags= */ 0, ret_path, ret_fd);
-                if (r != -ENOENT)
-                        return r;
+        r = chaseat(rfd, rfd, "/etc/os-release", /* flags= */ 0, ret_path, ret_fd);
+        if (r != -ENOENT)
+                return r;
+
+#ifdef VENDOR_PKG_PREFIX
+        _cleanup_free_ char *rfd_path = NULL, *rfd_escaped = NULL;
+        if (rfd >= 0) {
+                (void) fd_get_path(rfd, &rfd_path);
+                if (rfd_path && !empty_or_root(rfd_path)) {
+                        rfd_escaped = glob_escape(rfd_path);
+                        if (!rfd_escaped)
+                                return -ENOMEM;
+                }
         }
 
-        return -ENOENT;
+        FOREACH_STRING(pat, VENDOR_PKG_PREFIX "/*/etc/os-release", VENDOR_PKG_PREFIX "/*/lib/os-release") {
+                _cleanup_free_ char *prefixed = NULL;
+                const char *target = pat;
+                if (rfd_escaped) {
+                        prefixed = path_join(rfd_escaped, pat);
+                        if (!prefixed)
+                                return -ENOMEM;
+                        target = prefixed;
+                }
+                _cleanup_strv_free_ char **matches = NULL;
+                r = safe_glob(target, 0, &matches);
+                if (r < 0 && r != -ENOENT)
+                        return r;
+                if (r >= 0)
+                        STRV_FOREACH(m, matches) {
+                                const char *rel = rfd_escaped ? path_startswith(*m, rfd_path) : *m;
+                                if (!rel)
+                                        continue;
+                                r = chaseat(rfd, rfd, rel, /* flags= */ 0, ret_path, ret_fd);
+                                if (r != -ENOENT)
+                                        return r;
+                        }
+        }
+#endif
+
+        return chaseat(rfd, rfd, "/usr/lib/os-release", /* flags= */ 0, ret_path, ret_fd);
 }
 
 int open_os_release(const char *root, char **ret_path, int *ret_fd) {

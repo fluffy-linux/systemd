@@ -20,6 +20,36 @@ TEST(path_is_os_tree) {
         assert_se(path_is_os_tree("/idontexist") == -ENOENT);
 }
 
+#ifdef VENDOR_PKG_PREFIX
+TEST(open_os_release_vendor) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_free_ char *lib = NULL, *etc = NULL, *p = NULL;
+
+        /* A [1] in the root's name must be taken literally. */
+        ASSERT_OK(mkdtemp_malloc("/tmp/test-os-release-[1].XXXXXX", &t));
+        ASSERT_ERROR(open_os_release(t, &p, NULL), ENOENT);
+
+        ASSERT_NOT_NULL(lib = path_join(t, VENDOR_PKG_PREFIX, "pkg/lib/os-release"));
+        ASSERT_OK(write_string_file(lib, "ID=lib", WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_MKDIR_0755));
+        ASSERT_OK(open_os_release(t, &p, NULL));
+        ASSERT_NOT_NULL(endswith(p, VENDOR_PKG_PREFIX "/pkg/lib/os-release"));
+        p = mfree(p);
+
+        ASSERT_NOT_NULL(etc = path_join(t, VENDOR_PKG_PREFIX, "pkg/etc/os-release"));
+        ASSERT_OK(write_string_file(etc, "ID=etc", WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_MKDIR_0755));
+        ASSERT_OK(open_os_release(t, &p, NULL));
+        ASSERT_NOT_NULL(endswith(p, VENDOR_PKG_PREFIX "/pkg/etc/os-release"));
+        p = mfree(p);
+
+        _cleanup_free_ char *local = path_join(t, "etc/os-release");
+        ASSERT_NOT_NULL(local);
+        ASSERT_OK(write_string_file(local, "ID=local", WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_MKDIR_0755));
+        ASSERT_OK(open_os_release(t, &p, NULL));
+        ASSERT_NOT_NULL(endswith(p, "/etc/os-release"));
+        ASSERT_NULL(endswith(p, VENDOR_PKG_PREFIX "/pkg/etc/os-release"));
+}
+#endif
+
 TEST(parse_os_release) {
         _cleanup_free_ char *id = NULL, *id2 = NULL, *name = NULL, *foobar = NULL;
 
