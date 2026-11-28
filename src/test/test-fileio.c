@@ -9,7 +9,9 @@
 #include "fd-util.h"
 #include "fileio.h"
 #include "fs-util.h"
+#include "glob-util.h"
 #include "iovec-util.h"
+#include "mkdir.h"
 #include "memfd-util.h"
 #include "parse-util.h"
 #include "path-util.h"
@@ -228,6 +230,32 @@ TEST(search_and_fopen) {
 
         ASSERT_ERROR(search_and_fopen(bn, "re", NULL, (const char**) dirs, &f, &p), ENOENT);
         ASSERT_ERROR(search_and_fopen(bn, NULL, NULL, (const char**) dirs, NULL, &p), ENOENT);
+}
+
+TEST(search_and_fopen_glob) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_free_ char *escaped = NULL, *pattern = NULL, *d = NULL, *f1 = NULL, *p = NULL;
+        _cleanup_fclose_ FILE *f = NULL;
+
+        /* A [1] in the directory's name must be taken literally. */
+        ASSERT_OK(mkdtemp_malloc("/tmp/test-search-glob-[1].XXXXXX", &t));
+        ASSERT_NOT_NULL(d = path_join(t, "sw/pkg1/etc"));
+        ASSERT_OK(mkdir_p(d, 0755));
+        ASSERT_NOT_NULL(f1 = path_join(d, "x.conf"));
+        ASSERT_OK(write_string_file(f1, "x\n", WRITE_STRING_FILE_CREATE));
+
+        /* A wildcard directory in the search list, without a root... */
+        ASSERT_NOT_NULL(escaped = glob_escape(t));
+        ASSERT_NOT_NULL(pattern = path_join(escaped, "sw/*/etc"));
+        ASSERT_OK(search_and_fopen("x.conf", "re", NULL, (const char**) STRV_MAKE(pattern), &f, &p));
+        ASSERT_TRUE(path_equal(p, f1));
+        f = safe_fclose(f);
+        p = mfree(p);
+        ASSERT_ERROR(search_and_fopen("y.conf", "re", NULL, (const char**) STRV_MAKE(pattern), &f, &p), ENOENT);
+
+        /* ... and under one. */
+        ASSERT_OK(search_and_fopen("x.conf", "re", t, (const char**) STRV_MAKE("/sw/*/etc", "/sw/nothing_*/etc"), &f, &p));
+        ASSERT_TRUE(path_equal(p, f1));
 }
 
 TEST(search_and_fopen_nulstr) {

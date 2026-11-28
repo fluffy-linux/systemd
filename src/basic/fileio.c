@@ -13,6 +13,7 @@
 #include "fd-util.h"
 #include "fileio.h"
 #include "fs-util.h"
+#include "glob-util.h"
 #include "hexdecoct.h"
 #include "io-util.h"
 #include "iovec-util.h"
@@ -1207,10 +1208,53 @@ static int search_and_open_internal(
                 return 0;
         }
 
-        if (!path_strv_resolve_uniq(search, root))
+        _cleanup_strv_free_ char **expanded_search = strv_new(NULL);
+        if (!expanded_search)
                 return -ENOMEM;
 
-        STRV_FOREACH(i, search) {
+        _cleanup_free_ char *root_escaped = NULL;
+        if (root && !empty_or_root(root)) {
+                root_escaped = glob_escape(root);
+                if (!root_escaped)
+                        return -ENOMEM;
+        }
+
+        STRV_FOREACH(d, search) {
+                if (string_is_glob(*d)) {
+                        _cleanup_free_ char *prefixed = NULL;
+                        const char *target = *d;
+                        if (root_escaped) {
+                                prefixed = path_join(root_escaped, *d);
+                                if (!prefixed)
+                                        return -ENOMEM;
+                                target = prefixed;
+                        }
+                        _cleanup_strv_free_ char **matches = NULL;
+                        r = safe_glob(target, 0, &matches);
+                        if (r < 0 && r != -ENOENT)
+                                return r;
+                        if (r >= 0)
+                                STRV_FOREACH(m, matches) {
+                                        const char *rel = root_escaped ? path_startswith(*m, root) : *m;
+                                        if (!rel)
+                                                continue;
+                                        if (startswith(*d, "/") && !startswith(rel, "/")) {
+                                                char *s = strjoin("/", rel);
+                                                if (!s)
+                                                        return -ENOMEM;
+                                                if (strv_consume(&expanded_search, s) < 0)
+                                                        return -ENOMEM;
+                                        } else if (strv_extend(&expanded_search, rel) < 0)
+                                                return -ENOMEM;
+                                }
+                } else if (strv_extend(&expanded_search, *d) < 0)
+                        return -ENOMEM;
+        }
+
+        if (!path_strv_resolve_uniq(expanded_search, root))
+                return -ENOMEM;
+
+        STRV_FOREACH(i, expanded_search) {
                 _cleanup_close_ int fd = -EBADF;
                 _cleanup_free_ char *p = NULL;
 
