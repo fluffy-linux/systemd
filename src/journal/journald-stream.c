@@ -522,9 +522,36 @@ static int stdout_stream_scan(
         return 0;
 }
 
+/* Removes the first n bytes, already read with MSG_PEEK, from the stream's socket. */
+static int stdout_stream_drop(StdoutStream *s, size_t n) {
+        char scratch[4096];
+
+        assert(s);
+
+        while (n > 0) {
+                ssize_t k = recv(s->fd, scratch, MIN(n, sizeof(scratch)), MSG_DONTWAIT);
+                if (k < 0)
+                        return -errno;
+                if (k == 0)
+                        return -EPIPE;
+                n -= k;
+        }
+
+        return 0;
+}
+
+/* The stream is read with MSG_PEEK, and only what has been dispatched is then removed from the socket:
+ * so a line that has been read is still in the socket until it is in the journal, and a journald that is
+ * killed in between (SIGKILL) loses no line: its successor gets the socket back from the service manager's
+ * fd store (FDSTORE=1) and reads it again. A kill after a line was dispatched and before it was removed
+ * makes it appear twice: at least once, never lost. A partial line at the end of what was read stays in
+ * the socket too, to be read again with the rest of it; only when what was read has no complete line at
+ * all is it moved into the buffer, as before, so that a line its writer has not finished yet (or one
+ * that ends where another writer's data starts, which a read never joins) cannot keep the socket readable
+ * forever. */
 static int stdout_stream_process(sd_event_source *es, int fd, uint32_t revents, void *userdata) {
         CMSG_BUFFER_TYPE(CMSG_SPACE(sizeof(struct ucred))) control;
-        size_t limit, consumed, allocated;
+        size_t limit, consumed, allocated, peeked, old;
         StdoutStream *s = ASSERT_PTR(userdata);
         struct ucred *ucred;
         struct iovec iovec;
@@ -563,7 +590,7 @@ static int stdout_stream_process(sd_event_source *es, int fd, uint32_t revents, 
         assert(s->length <= limit);
         iovec = IOVEC_MAKE(s->buffer + s->length, limit - s->length);
 
-        l = recvmsg(s->fd, &msghdr, MSG_DONTWAIT|MSG_CMSG_CLOEXEC);
+        l = recvmsg(s->fd, &msghdr, MSG_DONTWAIT|MSG_CMSG_CLOEXEC|MSG_PEEK);
         if (l < 0) {
                 if (ERRNO_IS_TRANSIENT(errno))
                         return 0;
@@ -592,10 +619,13 @@ static int stdout_stream_process(sd_event_source *es, int fd, uint32_t revents, 
                 s->context = client_context_release(s->manager, s->context);
 
                 p = s->buffer + s->length;
+                old = 0;
         } else {
                 p = s->buffer;
+                old = s->length;
                 l += s->length;
         }
+        peeked = l - old;
 
         /* Always copy in the new credentials */
         if (ucred)
@@ -605,14 +635,26 @@ static int stdout_stream_process(sd_event_source *es, int fd, uint32_t revents, 
         if (r < 0)
                 goto terminate;
 
-        /* Move what wasn't consumed to the front of the buffer */
         assert(consumed <= (size_t) l);
-        s->length = l - consumed;
-        memmove(s->buffer, p + consumed, s->length);
+        if (consumed > old) {
+                /* Complete lines were read: remove them from the socket, leave the rest there */
+                peeked = consumed - old;
+                s->length = 0;
+        } else {
+                /* No complete line: move it all into the buffer, as before */
+                s->length = l - consumed;
+                memmove(s->buffer, p + consumed, s->length);
+        }
+
+        r = stdout_stream_drop(s, peeked);
+        if (r < 0) {
+                log_ratelimit_warning_errno(r, JOURNAL_LOG_RATELIMIT, "Failed to read from stream: %m");
+                goto terminate;
+        }
 
         LIST_FOREACH(by_stdout_stream, ssr, s->stream_sync_reqs)
                 /* NB: this might invalidate the stdout stream! */
-                stream_sync_req_advance_revalidate(ssr, consumed);
+                stream_sync_req_advance_revalidate(ssr, peeked);
 
         return 1;
 

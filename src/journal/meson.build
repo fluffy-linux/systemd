@@ -122,6 +122,14 @@ executables += [
                 ],
         },
         journal_test_template + {
+                'sources' : files('test-journald-stream.c'),
+                'dependencies' : [
+                        liblz4_cflags,
+                        libselinux_cflags,
+                        libxz_cflags,
+                ],
+        },
+        journal_test_template + {
                 'sources' : files('test-journald-tables.c'),
                 'dependencies' : [
                         libselinux_cflags,
