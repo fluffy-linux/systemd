@@ -23,7 +23,7 @@ Architecture uname_architecture(void) {
                 const char *machine;
                 Architecture arch;
         } arch_map[] = {
-#if defined(__aarch64__) || defined(__arm__)
+#if (defined(__aarch64__) || defined(__wasm__)) || defined(__arm__)
                 { "aarch64",    ARCHITECTURE_ARM64    },
                 { "aarch64_be", ARCHITECTURE_ARM64_BE },
                 { "armv8l",     ARCHITECTURE_ARM      },

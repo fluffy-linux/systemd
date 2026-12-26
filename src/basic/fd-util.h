@@ -29,7 +29,7 @@
 #if O_LARGEFILE != 0
 #  define RAW_O_LARGEFILE O_LARGEFILE
 #else
-#  if defined(__alpha__) || defined(__arm__) || defined(__aarch64__) || defined(__m68k__)
+#  if defined(__alpha__) || defined(__arm__) || (defined(__aarch64__) || defined(__wasm__)) || defined(__m68k__)
 #    define RAW_O_LARGEFILE 0400000
 #  elif defined(__mips__)
 #    define RAW_O_LARGEFILE 0x2000

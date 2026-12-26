@@ -75,6 +75,9 @@ struct MMapCache {
 #if ENABLE_DEBUG_MMAP_CACHE
 /* Tiny windows increase mmap activity and the chance of exposing unsafe use. */
 # define WINDOW_SIZE (page_size())
+#elif defined(__wasm__)
+/* The largest journal file that our journald.conf allows (see add_mmap()). */
+# define WINDOW_SIZE ((size_t) (UINT64_C(2) * UINT64_C(1024) * UINT64_C(1024)))
 #else
 # define WINDOW_SIZE ((size_t) (UINT64_C(8) * UINT64_C(1024) * UINT64_C(1024)))
 #endif
@@ -317,6 +320,13 @@ static int add_mmap(
                 if (size > (uint64_t) st->st_size - offset)
                         size = PAGE_ALIGN((uint64_t) st->st_size - offset);
         }
+
+#ifdef __wasm__
+        /* No memory is shared here, a mapping is a copy of the file, and two of the same part would not see
+         * each other's changes.  So a file has one window, which has room for all of it. */
+        size = MAX(size + offset, (uint64_t) WINDOW_SIZE);
+        offset = 0;
+#endif
 
         if (size >= SIZE_MAX)
                 return -EADDRNOTAVAIL;

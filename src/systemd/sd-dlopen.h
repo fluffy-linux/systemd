@@ -74,7 +74,8 @@ extern "C" {
  * This way a binary that triggers the same optional dependency from multiple call sites ends up with just
  * one note for it. The n_type value below must match SD_ELF_NOTE_DLOPEN_TYPE (it is spelled out as a
  * literal here as it cannot be expanded inside the assembler string). */
-#define _SD_ELF_NOTE_DLOPEN(json)                                                                                               \
+#define _SD_ELF_NOTE_DLOPEN(json) _Static_assert (1, "")
+#define _SD_ELF_NOTE_DLOPEN_OF_ELF(json) \
         __asm__ (                                                                                                               \
                 ".ifndef \"sd_dlopen:" json "\"\n"                                                                              \
                 _SD_ELF_NOTE_DLOPEN_GUARD " \"sd_dlopen:" json "\", 1\n" /* guard tag, to fold identical notes */               \
