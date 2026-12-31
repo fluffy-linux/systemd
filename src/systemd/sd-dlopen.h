@@ -74,8 +74,11 @@ extern "C" {
  * This way a binary that triggers the same optional dependency from multiple call sites ends up with just
  * one note for it. The n_type value below must match SD_ELF_NOTE_DLOPEN_TYPE (it is spelled out as a
  * literal here as it cannot be expanded inside the assembler string). */
+#ifdef __wasm__
+/* A wasm module is no ELF file, and has no notes. */
 #define _SD_ELF_NOTE_DLOPEN(json) _Static_assert (1, "")
-#define _SD_ELF_NOTE_DLOPEN_OF_ELF(json) \
+#else
+#define _SD_ELF_NOTE_DLOPEN(json)                                                                                               \
         __asm__ (                                                                                                               \
                 ".ifndef \"sd_dlopen:" json "\"\n"                                                                              \
                 _SD_ELF_NOTE_DLOPEN_GUARD " \"sd_dlopen:" json "\", 1\n" /* guard tag, to fold identical notes */               \
@@ -94,6 +97,7 @@ extern "C" {
                 ".balign 4\n"                                                                                                   \
                 ".popsection\n"                                                                                                 \
                 ".endif\n")
+#endif
 
 #define _SD_SONAME_ARRAY1(a) "[\\\"" a "\\\"]"
 #define _SD_SONAME_ARRAY2(a, b) "[\\\"" a "\\\",\\\"" b "\\\"]"
