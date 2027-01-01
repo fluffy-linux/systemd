@@ -5,6 +5,7 @@
 
 #include "argv-util.h"
 #include "chattr-util.h"
+#include "compress.h"
 #include "iovec-util.h"
 #include "journal-authenticate.h"
 #include "journal-file-util.h"
@@ -256,6 +257,13 @@ static void test_min_compress_size_one(void) {
 }
 
 TEST(min_compress_size) {
+        if (DEFAULT_COMPRESSION == COMPRESSION_ZSTD && dlopen_zstd(LOG_DEBUG) < 0) {
+                /* Without the library, data of any size is written as it is. */
+                ASSERT_FALSE(check_compressed(UINT64_MAX, 513));
+                ASSERT_FALSE(check_compressed(0, 96));
+                return;
+        }
+
         ASSERT_OK_ERRNO(setenv("SYSTEMD_JOURNAL_COMPACT", "0", 1));
         test_min_compress_size_one();
 
