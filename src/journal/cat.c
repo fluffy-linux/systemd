@@ -9,6 +9,7 @@
 
 #include "alloc-util.h"
 #include "build.h"
+#include "copy.h"
 #include "env-util.h"
 #include "fd-util.h"
 #include "format-table.h"
@@ -136,9 +137,11 @@ static int run(int argc, char *argv[]) {
         if (r < 0)
                 return log_error_errno(r, "Failed to rearrange stdout/stderr: %m");
 
-        if (strv_isempty(args))
-                (void) execlp("cat", "cat", NULL);
-        else {
+        if (strv_isempty(args)) {
+                r = copy_bytes(STDIN_FILENO, STDOUT_FILENO, UINT64_MAX, /* copy_flags= */ 0);
+                if (r >= 0)
+                        return 0;
+        } else {
                 struct stat st;
 
                 if (fstat(STDERR_FILENO, &st) < 0)
@@ -151,14 +154,14 @@ static int run(int argc, char *argv[]) {
                         return log_error_errno(r, "Failed to set environment variable JOURNAL_STREAM: %m");
 
                 (void) execvp(args[0], args);
+                r = -errno;
         }
-        r = -errno;
 
         /* Let's try to restore a working stderr, so we can print the error message */
         if (saved_stderr >= 0)
                 (void) dup3(saved_stderr, STDERR_FILENO, 0);
 
-        return log_error_errno(r, "Failed to execute process: %m");
+        return log_error_errno(r, strv_isempty(args) ? "Failed to copy standard input: %m" : "Failed to execute process: %m");
 }
 
 DEFINE_MAIN_FUNCTION(run);
