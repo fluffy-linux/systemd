@@ -18,6 +18,7 @@
 #include "alloc-util.h"
 #include "audit-util.h"
 #include "cgroup-util.h"
+#include "chattr-util.h"
 #include "daemon-util.h"
 #include "dirent-util.h"
 #include "errno-util.h"
@@ -349,6 +350,32 @@ static void manager_drop_flushed_flag(Manager *m) {
                                             "Failed to unlink %s, ignoring: %m", fn);
 }
 
+static void manager_make_logs_directory(Manager *m) {
+        _cleanup_free_ char *d = NULL;
+        int r;
+
+        assert(m);
+
+        /* /var/log/journal, and if it is a new one, without copy-on-write, as tmpfiles.d/journal-nocow.conf
+         * would make it: what is made in it takes that over. The journal's files are written in place, which
+         * copy-on-write fragments. (It is turned on again for the files that are archived.) */
+
+        r = path_extract_directory(m->system_storage.path, &d);
+        if (r < 0) {
+                log_warning_errno(r, "Failed to get the directory of %s, ignoring: %m", m->system_storage.path);
+                return;
+        }
+
+        (void) mkdir_parents(d, 0755);
+
+        if (mkdir(d, 0755) < 0)
+                return;
+
+        r = chattr_path(d, FS_NOCOW_FL, FS_NOCOW_FL);
+        if (r < 0)
+                log_warning_errno(r, "Failed to turn off copy-on-write for %s, ignoring: %m", d);
+}
+
 static int manager_system_journal_open(
                 Manager *m,
                 bool flush_requested,
@@ -367,7 +394,7 @@ static int manager_system_journal_open(
                  * If in persistent mode: create /var/log/journal and the machine path */
 
                 if (m->config.storage == STORAGE_PERSISTENT)
-                        (void) mkdir_parents(m->system_storage.path, 0755);
+                        manager_make_logs_directory(m);
 
                 (void) mkdir(m->system_storage.path, 0755);
 
@@ -2354,6 +2381,16 @@ int manager_init(Manager *m) {
                 return log_oom();
 
         (void) mkdir_p(m->runtime_directory, 0755);
+
+        /* /var is writable before any service starts, and nobody runs journalctl --flush: the journal goes to
+         * /var/log/journal from the beginning. */
+        if (!m->namespace) {
+                const char *fn = strjoina(m->runtime_directory, "/flushed");
+
+                r = touch(fn);
+                if (r < 0)
+                        log_warning_errno(r, "Failed to create %s, ignoring: %m", fn);
+        }
 
         m->user_journals = ordered_hashmap_new(&journal_file_hash_ops_offline_close);
         if (!m->user_journals)
